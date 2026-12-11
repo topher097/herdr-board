@@ -6,27 +6,27 @@
 //! fails with `UnknownHarness` or a behavior mismatch until O7 implements the
 //! built-in adapter.
 //!
-//! Field-verified facts (opencode 1.18.15, `opencode --help` +
-//! `opencode run --help` + `opencode models --verbose`):
-//! - the TUI is `opencode [project]` with `-m/--model provider/model`,
-//!   `-s/--session <id>` (resume by session id), `--fork` (with `--session`),
-//!   `--auto` (auto-approve); the root/TUI does **not** accept `--variant` —
-//!   that spelling exists only on `opencode run` ("model variant
-//!   (provider-specific reasoning effort, e.g., high, max, minimal)");
-//! - effort therefore never rides argv: with a board effort set, the adapter
-//!   injects a process-local config via the `OPENCODE_CONFIG_CONTENT` env var
-//!   defining a stable custom agent `herdr-board` carrying exactly `model` +
-//!   `variant`, selected with `--agent herdr-board` (the backend applies the
-//!   agent's `variant` when its model matches). An effort without a model is
-//!   a typed error; without an effort no config is injected and the model
-//!   stays `-m`;
+//! Field-verified facts (opencode 2.5.0, `opencode --help` +
+//! `opencode --standalone debug agents` + `opencode models --verbose`):
+//! - the TUI is `opencode [project]` and accepts **only** `-s/--session <id>`,
+//!   `-c/--continue`, `-p/--prompt <text>`, `--auto` (auto-approve) and a
+//!   positional directory; 2.5.0 dropped `--agent`, `-m/--model` and
+//!   `--fork`, so none of them may ride argv;
+//! - model and effort therefore ride a process-local OpenCode V2 config via
+//!   the `OPENCODE_CONFIG_CONTENT` env var: V2 renamed V1's top-level `agent`
+//!   to `agents`, moved the reasoning effort into the model string
+//!   (`provider/model#variant`), and selects the agent with `default_agent`.
+//!   With a board effort set, the config defines the stable custom agent
+//!   `herdr-board` and selects it; with a model but no effort it sets only the
+//!   top-level `model`. An effort without a model is a typed error;
 //! - a fresh TUI session mints its own `ses_…` id — there is **no way to
 //!   pre-allocate** one, so a Mint carries no session flag and reports
 //!   `resulting_session_id: None` (the daemon's signal to persist NULL; the
 //!   reported id is promoted atomically after launch from
 //!   `agent.get.agent_session`);
-//! - resume/fork are `-s <root>` / `-s <root> --fork`, appended last to the
-//!   startup argv like every other harness's session flags;
+//! - resume is `-s <root>`, appended last to the startup argv like every other
+//!   harness's session flags; fork degrades to the same plain resume because
+//!   2.5.0 has no `--fork`;
 //! - the board calls the effort dimension **effort** everywhere (API/UI/DB);
 //!   only the opencode spelling is `variant`, with the lowest board effort
 //!   `off` mapped to opencode's own `none` vocabulary inside the agent config;
@@ -86,13 +86,12 @@ fn opencode_session_argv_contract() {
             Some("ses-1".to_string())
         )
     );
-    // Fork: `-s <root-id> --fork` keeps the real source id at enqueue; the
-    // fork's NEW id is only known once the integration reports it, and
-    // replaces it atomically at promotion.
+    // Fork degrades to the same plain `-s <root-id>` resume: opencode 2.5.0
+    // has no `--fork`, so the source id stays the persisted id.
     assert_eq!(
         session_argv("opencode", &SessionPlan::Fork("ses-1".into()), None).unwrap(),
         (
-            vec!["-s".to_string(), "ses-1".to_string(), "--fork".to_string()],
+            vec!["-s".to_string(), "ses-1".to_string()],
             Some("ses-1".to_string())
         )
     );
@@ -104,7 +103,7 @@ fn opencode_session_argv_contract() {
         )
         .unwrap(),
         (
-            vec!["-s".to_string(), "ses-1".to_string(), "--fork".to_string()],
+            vec!["-s".to_string(), "ses-1".to_string()],
             Some("ses-1".to_string())
         )
     );
@@ -203,18 +202,12 @@ fn opencode_mint_argv_exact_spelling() {
     )
     .unwrap();
     assert_eq!(inv.agent_kind.as_deref(), Some("opencode"));
-    // Effort is set, so `--variant` must NOT ride argv (the TUI rejects it):
-    // a process-local config agent carries model+variant and `--agent`
-    // selects it; `-m` is dropped because the agent owns the model.
+    // opencode 2.5.0's TUI accepts no `--agent`, `-m`, `--variant` or
+    // `--fork`: only the permission flag and the session flag remain in argv.
     assert_eq!(
         inv.argv,
-        vec![
-            "opencode".to_string(),
-            "--agent".into(),
-            "herdr-board".into(),
-            "--auto".into(),
-        ],
-        "opencode mint argv with effort: --agent herdr-board, --auto permission, no -m, no --variant, no session flag"
+        vec!["opencode".to_string(), "--auto".into()],
+        "opencode mint argv with effort: only the --auto permission flag; model+effort ride the config env"
     );
     assert!(
         !inv.argv.iter().any(|a| a == "--variant"),
@@ -233,14 +226,14 @@ fn opencode_mint_argv_exact_spelling() {
     assert_eq!(
         config,
         serde_json::json!({
-            "agent": {
+            "agents": {
                 "herdr-board": {
-                    "model": "opencode/deepseek-v4-flash-free",
-                    "variant": "low",
+                    "model": "opencode/deepseek-v4-flash-free#low",
                 }
-            }
+            },
+            "default_agent": "herdr-board",
         }),
-        "the agent config carries exactly model + variant"
+        "the V2 agent config carries the variant in the model string and selects the agent"
     );
     // Managed prompt transport: both channels ride outside argv.
     assert_eq!(inv.initial_prompt.as_deref(), Some("implement the widget"));
@@ -271,9 +264,9 @@ fn opencode_effort_without_model_is_a_typed_error() {
 }
 
 #[test]
-fn opencode_effort_free_launches_keep_model_on_dash_m_without_config() {
-    // Without an effort nothing is injected: no --agent, no config env, and
-    // the model stays the plain `-m provider/model` TUI flag.
+fn opencode_effort_free_launch_carries_model_in_config_without_agent_selection() {
+    // Without an effort the config sets only the top-level `model` (V2's
+    // replacement for the dropped `-m`); the user's default agent stays.
     let mut s = opencode_settings();
     s.effort = None;
     let inv = build_invocation(
@@ -285,19 +278,13 @@ fn opencode_effort_free_launches_keep_model_on_dash_m_without_config() {
         "t",
     )
     .unwrap();
+    assert_eq!(inv.argv, vec!["opencode".to_string(), "--auto".into()]);
     assert_eq!(
-        inv.argv,
-        vec![
-            "opencode".to_string(),
-            "-m".into(),
-            "opencode/deepseek-v4-flash-free".into(),
-            "--auto".into(),
-        ]
-    );
-    assert!(!inv.argv.iter().any(|a| a == "--agent"));
-    assert!(
-        inv.env.is_empty(),
-        "no effort → no OPENCODE_CONFIG_CONTENT env"
+        inv.env,
+        vec![(
+            "OPENCODE_CONFIG_CONTENT".to_string(),
+            r#"{"model":"opencode/deepseek-v4-flash-free"}"#.to_string()
+        )]
     );
 
     // A model-less, effort-less launch is still fine: nothing to carry.
@@ -341,11 +328,14 @@ fn opencode_agent_config_escapes_special_characters_in_model() {
     // The raw payload must be valid JSON and parse back to the exact model.
     let config: serde_json::Value = serde_json::from_str(raw).expect("env must carry valid JSON");
     assert_eq!(
-        config["agent"]["herdr-board"]["model"],
-        serde_json::json!(hostile),
+        config["agents"]["herdr-board"]["model"],
+        serde_json::json!(format!("{hostile}#low")),
         "hostile model text must survive the JSON round-trip byte-exactly"
     );
-    assert_eq!(config["agent"]["herdr-board"]["variant"], "low");
+    assert!(
+        config["agents"]["herdr-board"].get("variant").is_none(),
+        "V2 has no agent `variant` key: the effort rides the model string"
+    );
     // Escaping is real: the raw payload quotes the model string, so the
     // embedded quotes must be escaped there — proof this is not interpolation.
     assert!(
@@ -375,7 +365,8 @@ fn opencode_resume_and_fork_argv_are_session_flags_with_the_real_id() {
     assert_eq!(inv.resulting_session_id.as_deref(), Some("ses-7"));
     assert!(inv.argv.ends_with(&["-s".to_string(), "ses-7".to_string()]));
 
-    // Fork keeps the real source id at enqueue and adds --fork.
+    // Fork degrades to the same plain resume: 2.5.0 has no --fork, so the
+    // source id stays the persisted id and no new session is branched.
     let inv = build_invocation(
         "opencode",
         &Config::default(),
@@ -386,9 +377,8 @@ fn opencode_resume_and_fork_argv_are_session_flags_with_the_real_id() {
     )
     .unwrap();
     assert_eq!(inv.resulting_session_id.as_deref(), Some("ses-7"));
-    assert!(inv
-        .argv
-        .ends_with(&["-s".to_string(), "ses-7".to_string(), "--fork".to_string()]));
+    assert!(inv.argv.ends_with(&["-s".to_string(), "ses-7".to_string()]));
+    assert!(!inv.argv.iter().any(|a| a == "--fork"));
     // Never a board-invented uuid, even when one is offered.
     let inv = build_invocation(
         "opencode",
@@ -430,9 +420,9 @@ fn opencode_maps_off_effort_to_none_and_preserves_other_spellings() {
         .unwrap();
     let config: serde_json::Value = serde_json::from_str(raw).unwrap();
     assert_eq!(
-        config["agent"]["herdr-board"]["variant"],
-        serde_json::json!("none"),
-        "board effort off must map to opencode variant none in the agent config"
+        config["agents"]["herdr-board"]["model"],
+        serde_json::json!("opencode/deepseek-v4-flash-free#none"),
+        "board effort off must map to opencode variant none in the model string"
     );
 
     // Every other level keeps its canonical spelling.
@@ -461,8 +451,8 @@ fn opencode_maps_off_effort_to_none_and_preserves_other_spellings() {
             .unwrap();
         let config: serde_json::Value = serde_json::from_str(raw).unwrap();
         assert_eq!(
-            config["agent"]["herdr-board"]["variant"],
-            serde_json::json!(spelling),
+            config["agents"]["herdr-board"]["model"],
+            serde_json::json!(format!("opencode/deepseek-v4-flash-free#{spelling}")),
             "effort {effort:?} must keep its spelling"
         );
         assert!(
@@ -471,7 +461,7 @@ fn opencode_maps_off_effort_to_none_and_preserves_other_spellings() {
         );
     }
 
-    // No effort → no agent config at all, and the model stays `-m`.
+    // No effort → the config carries only the plain model, no agent selection.
     s.effort = None;
     let inv = build_invocation(
         "opencode",
@@ -483,11 +473,17 @@ fn opencode_maps_off_effort_to_none_and_preserves_other_spellings() {
     )
     .unwrap();
     assert!(!inv.argv.iter().any(|a| a == "--agent"));
-    assert!(
-        inv.env.iter().all(|(k, _)| k != "OPENCODE_CONFIG_CONTENT"),
-        "no effort → no OPENCODE_CONFIG_CONTENT env"
+    let (_, raw) = inv
+        .env
+        .iter()
+        .find(|(k, _)| k == "OPENCODE_CONFIG_CONTENT")
+        .unwrap();
+    let config: serde_json::Value = serde_json::from_str(raw).unwrap();
+    assert_eq!(
+        config,
+        serde_json::json!({"model": "opencode/deepseek-v4-flash-free"})
     );
-    assert!(inv.argv.contains(&"-m".to_string()));
+    assert!(!inv.argv.contains(&"-m".to_string()));
 }
 
 #[test]
@@ -553,15 +549,13 @@ fn opencode_permission_flag_applies_before_session_flags() {
     )
     .unwrap();
     let auto_at = inv.argv.iter().position(|a| a == "--auto").unwrap();
-    let session_at = inv.argv.len() - 3;
+    let session_at = inv.argv.len() - 2;
     assert!(
         auto_at < session_at,
         "--auto must precede the session flags; got {:?}",
         inv.argv
     );
-    assert!(inv
-        .argv
-        .ends_with(&["-s".to_string(), "ses-7".to_string(), "--fork".to_string()]));
+    assert!(inv.argv.ends_with(&["-s".to_string(), "ses-7".to_string()]));
 }
 
 #[test]
@@ -590,7 +584,7 @@ fn opencode_startup_argv_contains_no_prompt_or_system_prompt() {
             "startup argv must not embed the protocol trailer: {arg:?}"
         );
     }
-    // The config env carries only the agent's model+variant, never prompt text.
+    // The config env carries only the model (+ variant), never prompt text.
     for (key, value) in &inv.env {
         assert!(
             !value.contains("implement the widget"),
@@ -723,20 +717,15 @@ fn opencode_resolves_through_meta_and_resume_support() {
 // ---------------------------------------------------------------------------
 
 /// The startup-only argv form an opencode mint persists (after O7): no session
-/// tokens, no prompt text; the effort rides the `OPENCODE_CONFIG_CONTENT` env
-/// instead of a `--variant` argv flag the TUI rejects.
+/// tokens, no prompt text; the model and effort ride the
+/// `OPENCODE_CONFIG_CONTENT` V2 env, since 2.5.0 rejects `--agent`/`-m`.
 fn persisted_opencode_mint() -> ExecutionSpec {
     ExecutionSpec {
-        argv: vec![
-            "opencode".into(),
-            "--agent".into(),
-            "herdr-board".into(),
-            "--auto".into(),
-        ],
+        argv: vec!["opencode".into(), "--auto".into()],
         env: vec![
             (
                 "OPENCODE_CONFIG_CONTENT".into(),
-                "{\"agent\":{\"herdr-board\":{\"model\":\"opencode/recorded-model\",\"variant\":\"low\"}}}"
+                "{\"agents\":{\"herdr-board\":{\"model\":\"opencode/recorded-model#low\"}},\"default_agent\":\"herdr-board\"}"
                     .into(),
             ),
             ("RECORDED_ENV".into(), "recorded-value".into()),
@@ -777,14 +766,7 @@ fn opencode_resume_invocation_rethreads_mint_argv_to_session_flag() {
     .unwrap();
     assert_eq!(
         spec.argv,
-        vec![
-            "opencode",
-            "--agent",
-            "herdr-board",
-            "--auto",
-            "-s",
-            "ses-9",
-        ]
+        vec!["opencode", "--auto", "-s", "ses-9"]
     );
     // Rescue never re-sends the task, and never re-runs it.
     assert_eq!(spec.initial_prompt, None);
@@ -795,7 +777,7 @@ fn opencode_resume_invocation_rethreads_mint_argv_to_session_flag() {
     // rescued pane keeps the same model/effort it ran with.
     assert!(spec.env.contains(&(
         "OPENCODE_CONFIG_CONTENT".to_string(),
-        "{\"agent\":{\"herdr-board\":{\"model\":\"opencode/recorded-model\",\"variant\":\"low\"}}}"
+        "{\"agents\":{\"herdr-board\":{\"model\":\"opencode/recorded-model#low\"}},\"default_agent\":\"herdr-board\"}"
             .to_string()
     )));
     assert!(spec

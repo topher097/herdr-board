@@ -2,35 +2,34 @@
 //! transport for the OpenCode TUI as a Herdr managed agent (kind
 //! `"opencode"`).
 //!
-//! Field-verified facts (opencode 1.18.15 — `opencode --help`,
-//! `opencode run --help`, `opencode models --verbose`):
-//! - the TUI is `opencode [project]` with `-m/--model provider/model`,
-//!   `-s/--session <id>`, `--fork` (with `--session`), and `--auto`
-//!   (auto-approve); the **root/TUI does NOT accept `--variant`** — that is
-//!   the `opencode run` subcommand's per-model reasoning-effort spelling
-//!   ("model variant (provider-specific reasoning effort, e.g., high, max,
-//!   minimal)" on `opencode run --help`);
-//! - effort therefore never rides argv: when a board effort is set, the
-//!   adapter injects a process-local config through the `OPENCODE_CONFIG_CONTENT`
-//!   env var defining a stable custom agent ([`AGENT_NAME`]) with exactly
-//!   `model` + `variant`, and selects it with `--agent herdr-board` (verified:
-//!   the TUI accepts `--agent`, and the backend applies the agent's
-//!   `variant` when its model matches). The JSON is built with
+//! Field-verified facts (opencode 2.5.0 — `opencode --help`,
+//! `opencode --standalone debug agents`, `opencode models --verbose`):
+//! - the TUI is `opencode [project]` and accepts **only** `-s/--session
+//!   <id>`, `-c/--continue`, `-p/--prompt <text>`, `--auto` (auto-approve)
+//!   and a positional directory; 2.5.0 **dropped `--agent`, `-m/--model` and
+//!   `--fork`** — any of them makes the TUI print its help and exit 1, so
+//!   they must never ride argv;
+//! - model and effort therefore ride a process-local OpenCode **V2 config**
+//!   through the `OPENCODE_CONFIG_CONTENT` env var: V2 renamed V1's top-level
+//!   `agent` → `agents`, moves the reasoning effort into the model string
+//!   (`provider/model#variant`), and selects the agent with `default_agent`.
+//!   With a board effort we define the stable custom agent ([`AGENT_NAME`])
+//!   holding the variant-suffixed model and select it; with a model but no
+//!   effort we set only the top-level `model`. The JSON is built with
 //!   `serde_json`, never string interpolation, so any model text is escaped
-//!   safely. A board effort with **no model is an error** — the config agent
-//!   carries the model, so effort is only expressible per-model. Without an
-//!   effort no config is injected and the model stays `-m provider/model`;
+//!   safely. A board effort with **no model is an error** — the variant rides
+//!   the model string, so effort is only expressible per-model;
 //! - a fresh TUI session mints its own `ses_…` id; there is **no way to
 //!   pre-allocate one**, so an opencode Mint carries no session flag and
 //!   reports `resulting_session_id: None`, which is the daemon's signal to
 //!   persist `NULL`. The reported id arrives only after launch via
 //!   `agent.get.agent_session` and is promoted atomically onto run+card
 //!   (`Db::promote_captured_session_uow`);
-//! - resume and fork are `-s <root>` / `-s <root> --fork`, appended last to
-//!   the startup argv like every other harness's session flags; the fork's
-//!   NEW id replaces the source id atomically at promotion once the
-//!   integration reports it;
-//! - the model is free-form via `-m provider/model` when no effort is set;
+//! - resume is `-s <root>`, appended last to the startup argv like every
+//!   other harness's session flags. Fork is **degraded to the same plain
+//!   resume** (`-s <root>`): 2.5.0 has no `--fork`, so a retry re-attaches to
+//!   the recorded session instead of branching a new one, and the persisted
+//!   id stays the source id;
 //! - the board calls the effort dimension **effort** everywhere in the
 //!   API/UI/DB, and only the opencode spelling is `variant`. opencode spells
 //!   the lowest level `none` where the board says `off`; the mapping happens
@@ -52,18 +51,19 @@ use crate::prompt::EffectiveSettings;
 use crate::protocol::Effort;
 
 /// The stable custom agent injected into the process-local opencode config
-/// when a board effort is set. The TUI has no `--variant` flag, so effort
-/// rides this agent's per-model `variant` instead.
+/// when a board effort is set. The TUI has no effort flag, so the effort rides
+/// this agent's model string (`provider/model#variant`) instead.
 pub const AGENT_NAME: &str = "herdr-board";
-/// Env var carrying the process-local opencode config JSON (a custom agent
-/// holding `model` + `variant`). The TUI reads it in addition to the
-/// user-level config; only this env is set, so nothing global is touched.
+/// Env var carrying the process-local opencode V2 config JSON (a custom agent
+/// holding a variant-suffixed model, or the top-level default `model`). The
+/// TUI reads it in addition to the user-level config; only this env is set, so
+/// nothing global is touched.
 pub const CONFIG_ENV: &str = "OPENCODE_CONFIG_CONTENT";
 
-/// The `variant` value opencode expects for each board effort, embedded in
-/// the [`AGENT_NAME`] agent config. The board's lowest effort is `off`;
-/// opencode calls it `none` (observed in `opencode models --verbose` variant
-/// keys). Every other level keeps its canonical spelling.
+/// The `variant` value opencode expects for each board effort, appended to the
+/// model string in the [`AGENT_NAME`] agent config. The board's lowest effort
+/// is `off`; opencode calls it `none` (observed in `opencode models --verbose`
+/// variant keys). Every other level keeps its canonical spelling.
 pub(super) fn effort_variant(effort: Effort) -> &'static str {
     match effort {
         Effort::Off => "none",
@@ -77,19 +77,22 @@ pub(super) fn effort_variant(effort: Effort) -> &'static str {
 }
 
 /// The exact `OPENCODE_CONFIG_CONTENT` JSON defining the [`AGENT_NAME`] agent
-/// with exactly `model` and `variant` (board `off` → opencode `none`).
+/// with a `provider/model#variant` model (board `off` → opencode `none`) and
+/// selecting it as `default_agent` — opencode V2's replacement for the
+/// dropped `--agent`/`--variant` argv (V1's top-level `agent` is `agents`, and
+/// the variant moved into the model string).
 ///
 /// Built through `serde_json` — never string interpolation — so arbitrary
 /// model text (quotes, backslashes, control characters) is escaped safely and
 /// the payload is always valid JSON.
 pub fn effort_agent_config(model: &str, effort: Effort) -> String {
     serde_json::json!({
-        "agent": {
+        "agents": {
             AGENT_NAME: {
-                "model": model,
-                "variant": effort_variant(effort),
+                "model": format!("{model}#{}", effort_variant(effort)),
             }
-        }
+        },
+        "default_agent": AGENT_NAME,
     })
     .to_string()
 }
@@ -115,26 +118,29 @@ pub(super) fn permission_argv(permission: &str) -> Vec<String> {
 ///
 /// Mint takes no session flag at all: opencode mints its own `ses_…` id, and
 /// the offered `target_uuid` is deliberately ignored — a board-invented uuid
-/// must never surface in argv or persist. Resume and fork carry the real
-/// recorded root id (`-s <id>` / `-s <id> --fork`); the fork's NEW id
-/// replaces it atomically at promotion once the integration reports it.
+/// must never surface in argv or persist. Resume and fork both carry the real
+/// recorded root id as a plain `-s <id>`: opencode 2.5.0 dropped `--fork`, so
+/// a retry degrades to re-attaching the recorded session instead of branching
+/// a new one, and the persisted id stays the source id.
 pub(super) fn session_argv(
     session: &SessionPlan,
     _target_uuid: Option<&str>,
 ) -> Result<(Vec<String>, Option<String>), HarnessError> {
     Ok(match session {
         SessionPlan::Mint => (Vec::new(), None),
-        SessionPlan::Resume(id) => (vec!["-s".to_string(), id.clone()], Some(id.clone())),
-        SessionPlan::Fork(id) => (
-            vec!["-s".to_string(), id.clone(), "--fork".to_string()],
-            Some(id.clone()),
-        ),
+        // shortcut: no new-session fork (2.5.0 has no --fork), revisit when
+        // upstream restores a fork path.
+        SessionPlan::Resume(id) | SessionPlan::Fork(id) => {
+            (vec!["-s".to_string(), id.clone()], Some(id.clone()))
+        }
     })
 }
 
 /// Session-carrying argv tokens for re-threading a *persisted* opencode argv:
-/// `-s <id>` (takes a value) and `--fork` (no value), so
-/// [`crate::harness::strip_session_flags`] treats each as its own unit.
+/// `-s <id>` (takes a value), so [`crate::harness::strip_session_flags`] treats
+/// the flag and its id as one unit. `--fork` is never emitted by this adapter
+/// (2.5.0 dropped it) but stays listed so a persisted pre-2.5.0 argv is
+/// stripped clean instead of re-threading a flag the TUI would reject.
 pub(super) const SESSION_FLAGS: &[(&str, bool)] = &[("-s", true), ("--fork", false)];
 
 /// Section delimiter naming the system-instructions half of the opencode Mint
@@ -158,15 +164,15 @@ pub fn mint_prompt(system_prompt: &str, task: &str) -> String {
     format!("{MINT_SYSTEM_DELIMITER}\n{system_prompt}\n\n{MINT_TASK_DELIMITER}\n{task}")
 }
 
-/// Build a managed Herdr opencode launch: `opencode [--agent herdr-board |
-/// -m provider/model] [--auto] [-s <id>] [--fork]`.
+/// Build a managed Herdr opencode launch: `opencode [--auto] [-s <id>]`, with
+/// model/effort carried in the process-local [`CONFIG_ENV`] V2 config.
 ///
-/// With a board effort set, `--variant` never rides argv (the TUI does not
-/// accept it): a process-local config via [`CONFIG_ENV`] defines the stable
-/// [`AGENT_NAME`] agent carrying `model` + `variant`, selected with
-/// `--agent herdr-board`, and `-m` is dropped (the agent owns the model). An
-/// effort with no model is a typed error, not a silently lost setting. Without
-/// an effort no config/agent is injected and the model stays `-m`.
+/// opencode 2.5.0's TUI accepts no `--agent`, `-m` or `--fork`: the model and
+/// effort travel only through the config env. With a board effort set, that
+/// config defines the stable [`AGENT_NAME`] agent with a
+/// `provider/model#variant` model and selects it as `default_agent`; a board
+/// effort with no model is a typed error, not a silently lost setting. With a
+/// model but no effort, the config just sets the top-level `model`.
 ///
 /// Both prompt channels ride outside argv — `initial_prompt` carries the card
 /// task, `system_prompt` the column instructions plus the protocol trailer —
@@ -187,10 +193,12 @@ pub fn managed_opencode_invocation(
             .model
             .as_deref()
             .ok_or(HarnessError::OpenCodeEffortRequiresModel)?;
-        argv.extend(["--agent".to_string(), AGENT_NAME.to_string()]);
         env.push((CONFIG_ENV.to_string(), effort_agent_config(model, effort)));
     } else if let Some(model) = &settings.model {
-        argv.extend(["-m".to_string(), model.clone()]);
+        env.push((
+            CONFIG_ENV.to_string(),
+            serde_json::json!({ "model": model }).to_string(),
+        ));
     }
     if let Some(permission) = &settings.permission_mode {
         argv.extend(permission_argv(permission));

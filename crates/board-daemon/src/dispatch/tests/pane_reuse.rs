@@ -227,13 +227,13 @@ async fn codex_mint_hop_finds_no_reuse_match() {
     );
 }
 
-/// An opencode retry records the SOURCE session id (the fork's new `ses_…` id
-/// arrives only at promotion) and its argv ends `-s <source-id> --fork`. With
-/// a live prior pane holding that same id, the reuse candidate resolves — but
-/// re-prompting it would keep the old conversation and the fork would never
-/// execute. The retry must launch fresh with `reuse_pane_id: None`.
+/// An opencode retry records the SOURCE session id and — since opencode 2.5.0
+/// dropped `--fork` — spells the same plain `-s <source-id>` resume tail as a
+/// non-fresh hop. With a live prior pane holding that same id, the reuse
+/// candidate resolves and the retry re-prompts that pane in place: the
+/// degraded retry IS a resume (no new session is branched).
 #[tokio::test]
-async fn opencode_fork_retry_never_reuses_the_prior_live_pane() {
+async fn opencode_fork_retry_degrades_to_resume_and_reuses_the_prior_live_pane() {
     let spawner = Arc::new(CapturingSpawner::default());
     let herdr = reuse_decision_server();
     let d = reuse_decision_daemon(spawner.clone(), &herdr);
@@ -244,8 +244,8 @@ async fn opencode_fork_retry_never_reuses_the_prior_live_pane() {
     let argv: Vec<String> = serde_json::from_str(&retry.argv_json).unwrap();
     assert_eq!(
         argv,
-        ["opencode", "-s", SOURCE_SESSION, "--fork"],
-        "the opencode fork spelling is `-s <source-id> --fork`"
+        ["opencode", "-s", SOURCE_SESSION],
+        "opencode 2.5.0 has no `--fork`: a retry degrades to the plain `-s <source-id>` resume"
     );
     assert_eq!(retry.session_id.as_deref(), Some(SOURCE_SESSION));
 
@@ -254,28 +254,13 @@ async fn opencode_fork_retry_never_reuses_the_prior_live_pane() {
     let requests = spawner.requests.lock().unwrap();
     assert_eq!(requests.len(), 1, "exactly one launch request");
     let req = &requests[0];
-    assert_eq!(req.argv, ["opencode", "-s", SOURCE_SESSION, "--fork"]);
+    assert_eq!(req.argv, ["opencode", "-s", SOURCE_SESSION]);
     assert_eq!(
-        req.reuse_pane_id, None,
-        "an opencode retry (`-s <source-id> --fork`) must never re-prompt the \
-         prior live same-session pane — it must launch fresh so opencode actually forks"
+        req.reuse_pane_id.as_deref(),
+        Some(PRIOR_PANE),
+        "the degraded retry keeps the same conversation, so it re-prompts the exact prior pane"
     );
-    // Nothing was re-prompted or re-spawned against herdr: the launch made
-    // only the resolution calls.
-    assert_eq!(
-        herdr.methods(),
-        [
-            "ping",
-            "workspace.list",
-            "session.snapshot",
-            "session.snapshot"
-        ]
-    );
-    assert!(
-        herdr.requests_for("agent.prompt").is_empty(),
-        "a fork launch must not prompt any pane"
-    );
-    // The fresh launch registered as a running run.
+    // The launch registered as a running run.
     let run = d.store.lock().get_run(retry.id).unwrap();
     assert!(run.started_at.is_some());
 }

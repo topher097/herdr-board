@@ -338,10 +338,11 @@ fn is_codex_mint(argv: &[String]) -> bool {
 }
 
 /// Whether a board-built opencode argv is a Mint. The opencode session
-/// adapter appends `-s <id>` / `-s <id> --fork` as the LAST argv tokens for
-/// resume/fork; a Mint argv carries no session flags at all. Only the tail is
-/// inspected because the model value after `-m` could itself be spelled `-s`
-/// or `--fork`.
+/// adapter appends the plain `-s <id>` flag as the LAST argv tokens for
+/// resume/fork (2.5.0 dropped `--fork`, so both spell the same tail); a Mint
+/// argv carries no session flag at all. Only the tail is inspected because a
+/// persisted pre-patch argv's model value after `-m` could itself be spelled
+/// `-s` or `--fork`.
 fn is_opencode_mint(argv: &[String]) -> bool {
     let tail = &argv[argv.len().saturating_sub(3)..];
     !tail.iter().any(|arg| arg == "-s")

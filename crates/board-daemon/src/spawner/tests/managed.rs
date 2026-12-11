@@ -1214,7 +1214,8 @@ fn managed_codex_rescue_shaped_launch_captures_but_never_prompts() {
 //   Herdr echoes verbatim into agent_session; codex leaves the source
 //   deliberately unconstrained;
 // - Mint detection reads the absence of session flags; the runtime argv
-//   patterns are `-s <id>` and `-s <id> --fork`, always closing the argv.
+//   pattern is `-s <id>`, always closing the argv (opencode 2.5.0 dropped
+//   `--fork`, so a retry degrades to the same plain resume).
 // Unlike codex, the capture runs AFTER the prompt: real OpenCode mints its
 // `ses_…` id and reports `agent_session` only once the first `agent.prompt`
 // lands, so the fake mirrors that by reporting no session before the prompt
@@ -1230,11 +1231,11 @@ fn opencode_session(session_id: &str) -> Value {
 }
 
 /// The exact startup tail `board_core::harness::opencode` produces for
-/// `opencode_req`: no prompt file flag, no `--`, no task text, and no
-/// `--variant` (the root/TUI rejects it) — the board effort rides the
-/// process-local `OPENCODE_CONFIG_CONTENT` env in the placement request and
-/// the model stays inside that agent config, so `-m` never appears either.
-const OPENCODE_STARTUP_TAIL: &[&str] = &["--agent", "herdr-board", "--auto"];
+/// `opencode_req`: just the permission flag — no prompt file flag, no `--`, no
+/// task text, no `--agent`/`-m`/`--variant` (opencode 2.5.0 rejects them).
+/// The model and effort ride the process-local `OPENCODE_CONFIG_CONTENT` env
+/// in the placement request.
+const OPENCODE_STARTUP_TAIL: &[&str] = &["--auto"];
 
 /// The exact `OPENCODE_CONFIG_CONTENT` value `opencode_req` carries, matching
 /// `board_core::harness::opencode::effort_agent_config` for the low effort.
@@ -1359,15 +1360,16 @@ fn managed_opencode_mint_prompts_delimited_block_then_captures_session() {
 
 #[test]
 fn managed_opencode_resume_and_fork_prompt_task_only_then_capture_the_real_session_id() {
-    // Resume: `-s <root-id>`. Fork: `-s <root-id> --fork`. Both prompt the
-    // task alone — the conversation already has the system instructions —
-    // and the reported session id is the real one, captured only after the
-    // prompt lands.
+    // Resume: `-s <root-id>`. Fork degrades to the same plain resume (2.5.0
+    // has no `--fork`). Both prompt the task alone — the conversation already
+    // has the system instructions — and the reported session id is the real
+    // one, captured only after the prompt lands.
     use std::sync::atomic::{AtomicUsize, Ordering};
 
     for (tail, session) in [
         (&["-s", "ses-7"][..], "ses-7"),
-        (&["-s", "ses-7", "--fork"][..], "ses-7"),
+        // Resume and the degraded retry-fork spell the same plain tail now.
+        (&["-s", "ses-7"][..], "ses-7"),
     ] {
         let prompts = Arc::new(Mutex::new(Vec::<String>::new()));
         let prompts_for_server = Arc::clone(&prompts);
@@ -1627,7 +1629,7 @@ fn managed_opencode_rescue_shaped_launch_captures_but_never_prompts() {
             expected.extend_from_slice(&["-s", "ses-9"]);
             assert_eq!(
                 args, expected,
-                "the rescued opencode startup argv keeps --agent herdr-board plus the resume tail"
+                "the rescued opencode startup argv keeps --auto plus the resume tail"
             );
             agent_started(req, "w1:p2", false, true)
         }

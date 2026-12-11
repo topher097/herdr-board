@@ -521,8 +521,9 @@ pub(crate) fn register_spawned_run(
 /// - claude fork: `--resume <id> --fork-session` (a plain `--resume` resumes
 ///   in place);
 /// - codex fork/resume are trailing subcommands: `fork <id>` vs `resume <id>`;
-/// - opencode fork/resume are trailing session flags: `-s <id> --fork` vs
-///   `-s <id>` (a Mint carries no `-s` at all);
+/// - opencode fork/resume are both the plain trailing session flag `-s <id>`
+///   (2.5.0 dropped `--fork`: a retry degrades to a resume); a persisted
+///   pre-patch `-s <id> --fork` argv is still read as a fork;
 /// - antigravity fork/resume are the same trailing conversation flag — agy
 ///   has no fork, so a retry re-attaches to the SAME conversation
 ///   (`--conversation <id>`, mint carries no flag) — and every hop carrying
@@ -540,11 +541,11 @@ pub(super) fn argv_is_fork(harness: &str, argv: &[String]) -> bool {
         "claude" => argv.iter().any(|arg| arg == "--fork-session"),
         // Same tail check the spawner uses to detect codex session flags.
         "codex" => argv.len() >= 2 && argv[argv.len() - 2] == "fork",
-        // opencode's session flags close the argv: `-s <id>` (resume) or
-        // `-s <id> --fork` (fork). Only the trailing session-shaped tail
-        // window is inspected — the free-form model value after `-m` could
-        // itself be spelled `--fork` on a Mint, but it can never sit two
-        // tokens behind a trailing `--fork`.
+        // opencode 2.5.0 dropped `--fork`, so the adapter never emits this
+        // shape any more: a retry degrades to the plain `-s <id>` resume and
+        // legitimately reuses the prior conversation pane. The check stays for
+        // a persisted pre-patch argv, where the trailing `--fork` still marks a
+        // fork hop that must not re-prompt the live pane.
         "opencode" => {
             argv.len() >= 3 && argv[argv.len() - 3] == "-s" && argv[argv.len() - 1] == "--fork"
         }

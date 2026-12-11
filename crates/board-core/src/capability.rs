@@ -354,8 +354,9 @@ const OPENCODE_PERMISSION_MODES: [&str; 2] = ["default", "auto-approve"];
 /// ladder is accepted for omitted/unknown models, and a known model's
 /// variants narrow it per model — a known model with no variants (e.g.
 /// `opencode/nemotron-3-ultra-free`, which really declares `variants: {}`)
-/// offers no effort at all. Permissions are the two verified modes; resume/
-/// fork are `-s <id>` / `-s <id> --fork`.
+/// offers no effort at all. Permissions are the two verified modes; resume
+/// and fork are both the plain `-s <id>` tail (opencode 2.5.0 dropped
+/// `--fork`, so a retry degrades to a resume).
 pub struct OpenCode;
 
 impl HarnessMeta for OpenCode {

@@ -252,19 +252,15 @@ fn codex_req(session_tail: &[&str], initial_prompt: Option<&str>) -> HerdrLaunch
 }
 
 /// A board-built opencode launch plan: startup-only argv (Mint) or with the
-/// `-s <id>` / `-s <id> --fork` session flags appended last (the exact shape
-/// `board_core::harness::opencode::managed_opencode_invocation` persists).
+/// plain `-s <id>` session flag appended last (the exact shape
+/// `board_core::harness::opencode::managed_opencode_invocation` persists; a
+/// retry-fork degrades to the same resume because 2.5.0 dropped `--fork`).
 ///
-/// The board effort rides a process-local config env — the TUI has no
-/// `--variant` — so the plan carries the exact `OPENCODE_CONFIG_CONTENT` JSON
-/// alongside the `--agent herdr-board` startup flags; `-m` never appears.
+/// The board model and effort ride a process-local V2 config env — the TUI
+/// accepts no `--agent`/`-m`/`--variant` — so the plan carries the exact
+/// `OPENCODE_CONFIG_CONTENT` JSON; startup argv holds only `--auto`.
 fn opencode_req(session_tail: &[&str], initial_prompt: Option<&str>) -> HerdrLaunchPlan {
-    let mut argv = vec![
-        "opencode".into(),
-        "--agent".into(),
-        board_core::harness::opencode::AGENT_NAME.into(),
-        "--auto".into(),
-    ];
+    let mut argv = vec!["opencode".into(), "--auto".into()];
     argv.extend(session_tail.iter().map(|s| s.to_string()));
     HerdrLaunchPlan {
         name: "card-42-execute".into(),
